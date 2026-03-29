@@ -1,2 +1,4 @@
 streamlit
 openai
+# security_audit.log is written by security/defense.py using stdlib only —
+# no additional runtime dependencies are required for the security module.

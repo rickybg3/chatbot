@@ -1,0 +1,22 @@
+# Streamlit security configuration
+# Re-enables protections that were disabled in the devcontainer for development.
+
+[server]
+# Enable CORS protection — only same-origin requests are accepted
+enableCORS = true
+# Enable XSRF/CSRF token validation on all state-mutating requests
+enableXsrfProtection = true
+# Restrict uploaded file size (MB)
+maxUploadSize = 5
+# Restrict incoming WebSocket message size (MB)
+maxMessageSize = 10
+# Do not expose the Streamlit server header
+# (reduces information leakage about the framework version)
+
+[browser]
+# Opt out of Streamlit usage telemetry
+gatherUsageStats = false
+
+[logger]
+# Only surface warnings and errors in production logs
+level = "warning"

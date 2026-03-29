@@ -1,5 +1,8 @@
 .streamlit/secrets.toml
 
+# Security audit log — contains session data, never commit
+security_audit.log
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
