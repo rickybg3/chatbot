@@ -1,3 +1,3 @@
-from .defense import SecurityDefense
+from .defense import SecurityDefense, ChatEncryptor
 
-__all__ = ["SecurityDefense"]
+__all__ = ["SecurityDefense", "ChatEncryptor"]

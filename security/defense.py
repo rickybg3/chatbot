@@ -1,5 +1,5 @@
 """
-Security Defense System v1.0.0
+Security Defense System v1.1.0
 ================================
 Comprehensive protection layer for the chatbot application.
 
@@ -11,22 +11,31 @@ Capabilities:
   - OpenAI API key format validation
   - SHA-256 file integrity monitoring with baseline comparison
   - Structured JSON audit logging to security_audit.log
+  - Per-session AES-128 (Fernet) encryption of chat history
+    — each session generates a fresh key stored only in session memory;
+      all stored messages are ciphertext, never plaintext at rest
 
 Usage:
-    from security import SecurityDefense
-    defense = SecurityDefense()                          # once at startup
-    ok, clean, err = defense.validate_request(sid, msg) # per message
+    from security import SecurityDefense, ChatEncryptor
+    defense   = SecurityDefense()          # once at startup
+    encryptor = ChatEncryptor()            # once per session
+    ok, clean, err = defense.validate_request(sid, msg)
+    stored    = encryptor.encrypt(clean)   # store ciphertext
+    plaintext = encryptor.decrypt(stored)  # recover for display / API
 """
 
 import hashlib
 import json
 import logging
+import os
 import re
 import time
 import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+
+from cryptography.fernet import Fernet, InvalidToken
 
 
 # ---------------------------------------------------------------------------
@@ -196,6 +205,62 @@ class APIKeyValidator:
 
 
 # ---------------------------------------------------------------------------
+# Chat Encryptor
+# ---------------------------------------------------------------------------
+
+class ChatEncryptor:
+    """
+    Per-session AES-128 symmetric encryption (Fernet) for chat history.
+
+    Fernet guarantees:
+      - AES-128-CBC encryption with PKCS7 padding
+      - HMAC-SHA256 authentication (tamper detection)
+      - Timestamp embedded in token (enables TTL checks if desired)
+
+    Each session should create exactly one instance.  The key is generated
+    fresh with os.urandom(32) and never written to disk.  Storing the
+    instance in st.session_state means the key lives only in server RAM
+    for the lifetime of the browser session.
+    """
+
+    def __init__(self, key: Optional[bytes] = None):
+        """
+        Args:
+            key: A 32-byte url-safe base64-encoded Fernet key.
+                 If None, a fresh key is generated automatically.
+        """
+        self._key: bytes = key if key is not None else Fernet.generate_key()
+        self._fernet = Fernet(self._key)
+        _log("chat_encryptor_initialized", {"key_prefix": self._key[:6].decode()})
+
+    @property
+    def key(self) -> bytes:
+        """The raw Fernet key (bytes).  Keep in session state only."""
+        return self._key
+
+    def encrypt(self, plaintext: str) -> str:
+        """
+        Encrypt a plaintext string.
+        Returns a URL-safe base64 Fernet token (string) safe to store in
+        st.session_state.
+        """
+        token = self._fernet.encrypt(plaintext.encode("utf-8"))
+        return token.decode("utf-8")
+
+    def decrypt(self, ciphertext: str) -> str:
+        """
+        Decrypt a Fernet token produced by encrypt().
+        Raises ValueError on tampered or malformed tokens so callers can
+        surface a clear error rather than swallowing a cryptography exception.
+        """
+        try:
+            return self._fernet.decrypt(ciphertext.encode("utf-8")).decode("utf-8")
+        except InvalidToken as exc:
+            _log("decrypt_failure", {"reason": str(exc)}, level="ERROR")
+            raise ValueError("Message could not be decrypted — token is invalid or was tampered with.") from exc
+
+
+# ---------------------------------------------------------------------------
 # File Integrity Monitor
 # ---------------------------------------------------------------------------
 
@@ -257,7 +322,7 @@ class SecurityDefense:
     user message.
     """
 
-    VERSION = "1.0.0"
+    VERSION = "1.1.0"
 
     #: Files whose integrity is monitored after baseline is taken at startup.
     MONITORED_FILES = [

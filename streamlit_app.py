@@ -1,7 +1,7 @@
 import streamlit as st
 from openai import OpenAI
 
-from security import SecurityDefense
+from security import SecurityDefense, ChatEncryptor
 
 # ---------------------------------------------------------------------------
 # Security — initialize once per server process (not per session rerun)
@@ -20,11 +20,37 @@ defense = get_defense()
 if "session_id" not in st.session_state:
     st.session_state.session_id = defense.new_session_id()
 
+# Per-session encryption key — generated fresh, lives in RAM only
+if "encryptor" not in st.session_state:
+    st.session_state.encryptor = ChatEncryptor()
+
 if "messages" not in st.session_state:
+    # Each entry: {"role": str, "content": <Fernet-encrypted ciphertext>}
     st.session_state.messages = []
 
 if "blocked_count" not in st.session_state:
     st.session_state.blocked_count = 0
+
+# ---------------------------------------------------------------------------
+# Helpers — encrypt/decrypt via the session encryptor
+# ---------------------------------------------------------------------------
+
+def store_message(role: str, plaintext: str) -> None:
+    """Encrypt plaintext and append to session message history."""
+    ciphertext = st.session_state.encryptor.encrypt(plaintext)
+    st.session_state.messages.append({"role": role, "content": ciphertext})
+
+
+def plaintext_messages() -> list[dict]:
+    """Return decrypted message list for display and OpenAI calls."""
+    out = []
+    for m in st.session_state.messages:
+        try:
+            text = st.session_state.encryptor.decrypt(m["content"])
+        except ValueError:
+            text = "[encrypted — could not decrypt]"
+        out.append({"role": m["role"], "content": text})
+    return out
 
 # ---------------------------------------------------------------------------
 # Page layout
@@ -52,6 +78,11 @@ with st.sidebar:
     else:
         st.success("✅ File integrity OK")
 
+    enc = st.session_state.encryptor
+    st.success(f"✅ Chat encrypted (AES-128 Fernet)")
+    st.caption(f"Session key prefix: `{enc.key[:6].decode()}…`")
+    st.caption(f"Messages stored: {len(st.session_state.messages)} (all ciphertext)")
+
     st.caption(f"Defense System v{SecurityDefense.VERSION} active")
     if st.session_state.blocked_count:
         st.info(f"🛡 {st.session_state.blocked_count} message(s) blocked this session")
@@ -74,15 +105,15 @@ if not valid:
 client = OpenAI(api_key=openai_api_key)
 
 # ---------------------------------------------------------------------------
-# Chat history display
+# Chat history display — decrypt each message before rendering
 # ---------------------------------------------------------------------------
 
-for message in st.session_state.messages:
-    with st.chat_message(message["role"]):
-        st.markdown(message["content"])
+for msg in plaintext_messages():
+    with st.chat_message(msg["role"]):
+        st.markdown(msg["content"])
 
 # ---------------------------------------------------------------------------
-# User input — validated before forwarding to OpenAI
+# User input — validated, then encrypted before storage
 # ---------------------------------------------------------------------------
 
 if prompt := st.chat_input("What is up?"):
@@ -95,21 +126,20 @@ if prompt := st.chat_input("What is up?"):
         st.error(f"🛡 {error_msg}")
         st.stop()
 
-    # Display and store the (sanitized) user message
-    st.session_state.messages.append({"role": "user", "content": clean_prompt})
+    # Encrypt and store the user message
+    store_message("user", clean_prompt)
     with st.chat_message("user"):
         st.markdown(clean_prompt)
 
-    # Generate a response using the OpenAI API
+    # Decrypt full history to send to OpenAI (plaintext required by API)
     stream = client.chat.completions.create(
         model="gpt-3.5-turbo",
-        messages=[
-            {"role": m["role"], "content": m["content"]}
-            for m in st.session_state.messages
-        ],
+        messages=plaintext_messages(),
         stream=True,
     )
 
     with st.chat_message("assistant"):
         response = st.write_stream(stream)
-    st.session_state.messages.append({"role": "assistant", "content": response})
+
+    # Encrypt and store the assistant response
+    store_message("assistant", response)
